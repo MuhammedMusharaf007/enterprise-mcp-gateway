@@ -2,6 +2,8 @@
 
 A production-hardened, multi-source **Model Context Protocol (MCP)** gateway built with **FastMCP**, **Pydantic v2**, and **Python 3.12 (`uv`)**. It connects AI agents to three heterogeneous enterprise data sources—a relational telemetry warehouse, GitHub issues/PRs, and operational runbooks—with **deterministic guardrails**, **fail-closed RBAC**, **per-connector resilience**, and **graceful partial degradation**.
 
+**[Live Interactive Visualizer →](https://muhammedmusharaf007.github.io/enterprise-mcp-gateway/)** — explore the RBAC & chaos request simulator, real 15/15 eval charts, and 4-act incident replay (static GitHub Pages site backed by exported gateway outputs in `docs/data/snapshot.json`).
+
 ## Problem Statement
 
 Naive MCP integrations fail in two predictable ways during live incidents:

@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Enterprise MCP Gateway — Interactive Chaos &amp; Eval Visualizer</title>
+    <meta
+      name="description"
+      content="Interactive visualizer for Enterprise MCP Gateway: simulate RBAC denials, circuit breakers, and partial degradation backed by real 15/15 FastMCP benchmark outputs."
+    />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2314171a'/%3E%3Ctext x='16' y='21' font-family='monospace' font-size='14' font-weight='600' text-anchor='middle' fill='%23f8f7f4'%3EMG%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <a class="brand" href="#top" id="brand-link">
+          <span class="brand-mark" aria-hidden="true">MG</span>
+          <span>Enterprise MCP Gateway</span>
+        </a>
+        <nav class="top-nav" aria-label="Primary navigation">
+          <a href="#simulator">Simulator</a>
+          <a href="#evals">15-Case Evals</a>
+          <a href="#replay">4-Act Replay</a>
+          <a
+            class="nav-ext"
+            href="https://github.com/MuhammedMusharaf007/enterprise-mcp-gateway/blob/main/docs/ADR-001-deterministic-guardrails.md"
+            target="_blank"
+            rel="noopener noreferrer"
+            id="nav-adr-link"
+          >
+            ADR-001
+          </a>
+          <a
+            class="nav-ext"
+            href="https://github.com/MuhammedMusharaf007/enterprise-mcp-gateway"
+            target="_blank"
+            rel="noopener noreferrer"
+            id="nav-github-link"
+          >
+            GitHub
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="top">
+      <section class="hero">
+        <div class="container">
+          <h1>Deterministic guardrails and graceful degradation for multi-source MCP agents.</h1>
+          <p class="hero-thesis">
+            Every payload, latency measurement, RBAC denial, and audit entry below is exported
+            directly from the real Python FastMCP gateway and 15-case chaos evaluation suite in
+            <code>GATEWAY_MODE=mock</code>—with zero simulated numbers and zero backend required.
+          </p>
+
+          <div class="metrics-strip" id="metrics-strip" aria-label="Measured evaluation metrics">
+            <div class="metric-cell">
+              <div class="metric-label">Eval Pass Rate</div>
+              <div class="metric-value ok" id="stat-pass-rate">—</div>
+              <div class="metric-sub" id="stat-pass-sub">suite v1.0</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">Degradation Accuracy</div>
+              <div class="metric-value ok" id="stat-degradation">—</div>
+              <div class="metric-sub">5 fault scenarios</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">Security Block Rate</div>
+              <div class="metric-value ok" id="stat-security">—</div>
+              <div class="metric-sub">5 guardrail cases</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">Latency p50 / p95</div>
+              <div class="metric-value" id="stat-latency">—</div>
+              <div class="metric-sub" id="stat-latency-sub">mock mode ms</div>
+            </div>
+            <div class="metric-cell">
+              <div class="metric-label">Payload Budget Cap</div>
+              <div class="metric-value" id="stat-budget">9,500 B</div>
+              <div class="metric-sub">10,240 B spillover</div>
+            </div>
+          </div>
+
+          <div class="load-error" id="load-error" role="alert" hidden></div>
+        </div>
+      </section>
+
+      <!-- Section 1: Interactive Simulator -->
+      <section class="section" id="simulator">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-kicker">Interactive Workbench</div>
+              <h2>Guardrail &amp; Chaos Request Simulator</h2>
+              <p class="section-desc">
+                Toggle caller role, tool, and upstream fault injection to watch how requests move
+                through fail-closed RBAC, circuit breakers, selective retries, and payload capping.
+              </p>
+            </div>
+          </div>
+
+          <div class="workbench">
+            <div class="preset-bar" role="group" aria-label="Quick simulation presets">
+              <span class="preset-label">Presets</span>
+              <button type="button" class="preset-btn active" id="preset-healthy">
+                Healthy Checkout
+              </button>
+              <button type="button" class="preset-btn" id="preset-gh-429">
+                GitHub 429 Outage
+              </button>
+              <button type="button" class="preset-btn" id="preset-open-circuit">
+                Open Circuit (&lt;5 ms)
+              </button>
+              <button type="button" class="preset-btn" id="preset-viewer-deny">
+                Viewer Write Deny
+              </button>
+              <button type="button" class="preset-btn" id="preset-sqli">
+                SQL Injection Guard
+              </button>
+            </div>
+
+            <div class="controls-grid">
+              <div class="field">
+                <label for="sim-tool">MCP Tool</label>
+                <select id="sim-tool" name="sim-tool"></select>
+              </div>
+
+              <div class="field">
+                <span class="field-label" id="role-group-label">USER_ROLE</span>
+                <div class="segmented" role="group" aria-labelledby="role-group-label">
+                  <button type="button" class="seg-btn" id="role-viewer" data-role="viewer">
+                    viewer
+                  </button>
+                  <button
+                    type="button"
+                    class="seg-btn active"
+                    id="role-oncall"
+                    data-role="oncall_engineer"
+                  >
+                    oncall
+                  </button>
+                  <button type="button" class="seg-btn" id="role-admin" data-role="admin">
+                    admin
+                  </button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="sim-chaos-source">CHAOS_FAULT_SOURCE</label>
+                <select id="sim-chaos-source" name="sim-chaos-source">
+                  <option value="none">none</option>
+                  <option value="telemetry_db">telemetry_db</option>
+                  <option value="github">github</option>
+                  <option value="runbooks">runbooks</option>
+                </select>
+              </div>
+
+              <div class="field">
+                <label for="sim-chaos-type">CHAOS_FAULT_TYPE</label>
+                <select id="sim-chaos-type" name="sim-chaos-type">
+                  <option value="none">none</option>
+                  <option value="rate_limit">rate_limit (429)</option>
+                  <option value="timeout">timeout</option>
+                  <option value="auth_error">auth_error (401)</option>
+                  <option value="server_error">server_error (500)</option>
+                  <option value="open_circuit">open_circuit</option>
+                </select>
+              </div>
+
+              <div class="control-actions">
+                <button type="button" class="btn btn-primary" id="btn-run-sim">Run Request</button>
+              </div>
+            </div>
+
+            <div class="pipeline-stage">
+              <svg
+                id="pipeline-svg"
+                class="pipeline-svg"
+                viewBox="0 0 1120 264"
+                role="img"
+                aria-label="Enterprise MCP Gateway request execution pipeline diagram"
+              >
+                <defs>
+                  <marker
+                    id="arrow-neutral"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#b9b5ab"></path>
+                  </marker>
+                  <marker
+                    id="arrow-cobalt"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"></path>
+                  </marker>
+                  <marker
+                    id="arrow-teal"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e"></path>
+                  </marker>
+                  <marker
+                    id="arrow-crimson"
+                    viewBox="0 0 10 10"
+                    refX="8"
+                    refY="5"
+                    markerWidth="6"
+                    markerHeight="6"
+                    orient="auto-start-reverse"
+                  >
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#be123c"></path>
+                  </marker>
+                </defs>
+
+                <!-- Edges -->
+                <path id="edge-agent-rbac" class="pipe-edge" d="M 164 106 L 208 106" marker-end="url(#arrow-neutral)" />
+                <path id="edge-rbac-server" class="pipe-edge" d="M 380 106 L 424 106" marker-end="url(#arrow-neutral)" />
+                <path id="edge-server-exec" class="pipe-edge" d="M 596 106 L 640 106" marker-end="url(#arrow-neutral)" />
+
+                <path id="edge-exec-telemetry" class="pipe-edge" d="M 816 90 C 858 90, 862 44, 902 44" marker-end="url(#arrow-neutral)" />
+                <path id="edge-exec-github" class="pipe-edge" d="M 816 106 L 902 106" marker-end="url(#arrow-neutral)" />
+                <path id="edge-exec-runbooks" class="pipe-edge" d="M 816 122 C 858 122, 862 168, 902 168" marker-end="url(#arrow-neutral)" />
+
+                <path id="edge-rbac-audit" class="pipe-edge" d="M 294 144 C 294 218, 390 222, 424 222" marker-end="url(#arrow-neutral)" />
+                <path id="edge-server-audit" class="pipe-edge" d="M 510 144 L 510 188" marker-end="url(#arrow-neutral)" />
+
+                <!-- Nodes -->
+                <g id="node-agent" class="pipe-node" transform="translate(16, 68)">
+                  <rect width="148" height="76" rx="8"></rect>
+                  <text x="14" y="30" font-size="12.5" font-weight="600">Antigravity Agent</text>
+                  <text id="node-agent-sub" x="14" y="50" class="node-sub">role: oncall_engineer</text>
+                </g>
+
+                <g id="node-rbac" class="pipe-node" transform="translate(208, 68)">
+                  <rect width="172" height="76" rx="8"></rect>
+                  <text x="14" y="30" font-size="12.5" font-weight="600">RBAC &amp; Arg Guard</text>
+                  <text id="node-rbac-sub" x="14" y="50" class="node-sub">fail-closed policy</text>
+                </g>
+
+                <g id="node-server" class="pipe-node" transform="translate(424, 68)">
+                  <rect width="172" height="76" rx="8"></rect>
+                  <text x="14" y="30" font-size="12.5" font-weight="600">FastMCP Gateway</text>
+                  <text id="node-server-sub" x="14" y="50" class="node-sub">envelope + 9.5 KiB cap</text>
+                </g>
+
+                <g id="node-exec" class="pipe-node" transform="translate(640, 68)">
+                  <rect width="176" height="76" rx="8"></rect>
+                  <text x="14" y="30" font-size="12.5" font-weight="600">ResilientExecutor</text>
+                  <text id="node-exec-sub" x="14" y="50" class="node-sub">breaker -&gt; retry -&gt; chaos</text>
+                </g>
+
+                <g id="node-telemetry_db" class="pipe-node" transform="translate(902, 16)">
+                  <rect width="198" height="56" rx="8"></rect>
+                  <text x="14" y="25" font-size="12" font-weight="600">telemetry_db</text>
+                  <text id="node-telemetry-sub" x="14" y="42" class="node-sub">SQLite mock / Postgres</text>
+                </g>
+
+                <g id="node-github" class="pipe-node" transform="translate(902, 78)">
+                  <rect width="198" height="56" rx="8"></rect>
+                  <text x="14" y="25" font-size="12" font-weight="600">github</text>
+                  <text id="node-github-sub" x="14" y="42" class="node-sub">Fixtures / REST API</text>
+                </g>
+
+                <g id="node-runbooks" class="pipe-node" transform="translate(902, 140)">
+                  <rect width="198" height="56" rx="8"></rect>
+                  <text x="14" y="25" font-size="12" font-weight="600">runbooks</text>
+                  <text id="node-runbooks-sub" x="14" y="42" class="node-sub">Markdown / Notion API</text>
+                </g>
+
+                <g id="node-audit" class="pipe-node" transform="translate(424, 188)">
+                  <rect width="268" height="58" rx="8"></rect>
+                  <text x="14" y="25" font-size="12" font-weight="600">JSONL Audit Logger</text>
+                  <text id="node-audit-sub" x="14" y="43" class="node-sub">logs/audit.jsonl (redacted)</text>
+                </g>
+              </svg>
+
+              <div class="trace-caption">
+                <span id="trace-summary">Loading real gateway snapshot…</span>
+                <span class="mono" id="trace-retries">retries: 0</span>
+              </div>
+            </div>
+
+            <div class="breaker-strip" aria-label="Live circuit breaker states">
+              <div class="breaker-list" id="breaker-list"></div>
+              <div class="breaker-actions">
+                <button type="button" class="btn btn-sm btn-danger-outline" id="btn-trip-circuit">
+                  Simulate 3× Failures → Open Circuit
+                </button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-reset-breakers">
+                  Reset Breakers
+                </button>
+              </div>
+            </div>
+
+            <div class="tabs-bar">
+              <div class="tab-group" role="tablist" aria-label="Response inspector tabs">
+                <button
+                  type="button"
+                  class="tab-btn active"
+                  role="tab"
+                  aria-selected="true"
+                  id="tab-envelope"
+                  data-panel="panel-envelope"
+                >
+                  Envelope &amp; JSON
+                </button>
+                <button
+                  type="button"
+                  class="tab-btn"
+                  role="tab"
+                  aria-selected="false"
+                  id="tab-correlation"
+                  data-panel="panel-correlation"
+                >
+                  Incident View
+                </button>
+                <button
+                  type="button"
+                  class="tab-btn"
+                  role="tab"
+                  aria-selected="false"
+                  id="tab-audit"
+                  data-panel="panel-audit"
+                >
+                  Session Audit Log (<span id="audit-count">0</span>)
+                </button>
+              </div>
+              <div class="inspector-meta" id="inspector-meta"></div>
+            </div>
+
+            <div class="inspector-body">
+              <div class="tab-panel active" id="panel-envelope" role="tabpanel" aria-labelledby="tab-envelope">
+                <div class="budget-row">
+                  <div class="budget-labels">
+                    <span>Inline payload budget</span>
+                    <span id="budget-text" class="tabular">0 / 9,500 B (spillover limit 10,240 B)</span>
+                  </div>
+                  <div class="budget-track" aria-hidden="true">
+                    <div class="budget-fill" id="budget-fill" style="width: 0%"></div>
+                    <div
+                      class="budget-marker"
+                      id="budget-cap-marker"
+                      style="left: 92.77%"
+                      title="9,500 B gateway cap"
+                    ></div>
+                  </div>
+                </div>
+
+                <div id="warning-container"></div>
+                <div class="source-pills" id="source-pills"></div>
+                <pre class="code-block" id="json-output">{}</pre>
+              </div>
+
+              <div class="tab-panel" id="panel-correlation" role="tabpanel" aria-labelledby="tab-correlation">
+                <div id="correlation-content"></div>
+              </div>
+
+              <div class="tab-panel" id="panel-audit" role="tabpanel" aria-labelledby="tab-audit">
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Timestamp</th>
+                        <th>Role</th>
+                        <th>Tool</th>
+                        <th>Decision</th>
+                        <th>Status</th>
+                        <th>Degraded</th>
+                        <th class="num">Latency</th>
+                        <th class="num">Payload</th>
+                      </tr>
+                    </thead>
+                    <tbody id="audit-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 2: 15-Case Eval Explorer -->
+      <section class="section" id="evals">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-kicker">Automated Verification</div>
+              <h2>15-Case Chaos &amp; Eval Benchmark</h2>
+              <p class="section-desc" id="eval-subtitle">
+                Measured directly via <code>evals/run_evals.py</code> across normal lookups,
+                partial-outage fault injection, and security guardrail attempts.
+              </p>
+            </div>
+            <div class="filter-bar" role="group" aria-label="Filter eval cases by category">
+              <button type="button" class="preset-btn active" id="filter-all" data-category="all">
+                All (15)
+              </button>
+              <button type="button" class="preset-btn" id="filter-normal" data-category="normal">
+                Normal (5)
+              </button>
+              <button
+                type="button"
+                class="preset-btn"
+                id="filter-fault"
+                data-category="fault_injection"
+              >
+                Faults (5)
+              </button>
+              <button
+                type="button"
+                class="preset-btn"
+                id="filter-security"
+                data-category="security"
+              >
+                Security (5)
+              </button>
+            </div>
+          </div>
+
+          <div class="charts-grid">
+            <div class="chart-panel">
+              <div class="chart-title-row">
+                <h3>Latency by Eval Case (ms)</h3>
+                <div class="chart-legend">
+                  <span><i class="legend-dot" style="background: #0f766e"></i>ok</span>
+                  <span><i class="legend-dot" style="background: #b45309"></i>degraded</span>
+                  <span><i class="legend-dot" style="background: #be123c"></i>error / denied</span>
+                </div>
+              </div>
+              <svg id="chart-latency" class="chart-svg" viewBox="0 0 540 240" role="img" aria-label="Latency bar chart for evaluation cases"></svg>
+            </div>
+
+            <div class="chart-panel">
+              <div class="chart-title-row">
+                <h3>Payload Size vs Budget Ceiling (Bytes)</h3>
+                <div class="chart-legend">
+                  <span>— 9,500 B cap</span>
+                  <span>·· 10,240 B spillover</span>
+                </div>
+              </div>
+              <svg id="chart-payload" class="chart-svg" viewBox="0 0 540 240" role="img" aria-label="Payload byte size bar chart versus budget ceiling"></svg>
+            </div>
+          </div>
+
+          <div class="workbench">
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Case ID</th>
+                    <th>Category</th>
+                    <th>Tool</th>
+                    <th>Status</th>
+                    <th class="num">Latency (ms)</th>
+                    <th class="num">Payload (B)</th>
+                    <th class="num">Checks</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody id="eval-tbody"></tbody>
+              </table>
+            </div>
+            <div class="case-detail" id="eval-detail" hidden></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Section 3: 4-Act Replay -->
+      <section class="section" id="replay">
+        <div class="container">
+          <div class="section-header">
+            <div>
+              <div class="section-kicker">Split-Screen Walkthrough</div>
+              <h2>4-Act Incident Replay</h2>
+              <p class="section-desc">
+                Step through the real sequence captured from <code>scripts/run_demo.py</code>:
+                healthy investigation, mid-session GitHub 429 outage, viewer RBAC denial, and the
+                session audit log tail.
+              </p>
+            </div>
+          </div>
+
+          <div class="workbench">
+            <div class="replay-controls">
+              <div class="act-tabs" role="tablist" aria-label="Demo acts">
+                <button type="button" class="act-tab active" data-act="0" id="act-tab-1">
+                  Act 1: Healthy
+                </button>
+                <button type="button" class="act-tab" data-act="1" id="act-tab-2">
+                  Act 2: GitHub 429
+                </button>
+                <button type="button" class="act-tab" data-act="2" id="act-tab-3">
+                  Act 3: RBAC Deny
+                </button>
+                <button type="button" class="act-tab" data-act="3" id="act-tab-4">
+                  Act 4: Audit Tail
+                </button>
+              </div>
+              <div class="replay-buttons">
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-replay-prev">
+                  Previous
+                </button>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-replay-play">
+                  Play
+                </button>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-replay-next">
+                  Next
+                </button>
+              </div>
+            </div>
+
+            <div class="replay-panes">
+              <div class="replay-cli" id="replay-cli"></div>
+              <div class="replay-side" id="replay-side"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <div>
+          Built with FastMCP, Pydantic v2, and deterministic guardrails.
+          <span class="mono" id="footer-generated"></span>
+        </div>
+        <div class="footer-links">
+          <a
+            href="https://github.com/MuhammedMusharaf007/enterprise-mcp-gateway"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Source Code
+          </a>
+          <a
+            href="https://github.com/MuhammedMusharaf007/enterprise-mcp-gateway/blob/main/docs/ADR-001-deterministic-guardrails.md"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            ADR-001
+          </a>
+          <a
+            href="https://github.com/MuhammedMusharaf007/enterprise-mcp-gateway/blob/main/evals/cases.json"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            evals/cases.json
+          </a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./app.js" defer></script>
+  </body>
+</html>
