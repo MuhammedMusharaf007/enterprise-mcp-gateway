@@ -1,0 +1,89 @@
+{
+  "repo": "acme-corp/commerce-platform",
+  "items": [
+    {
+      "number": 482,
+      "kind": "pr",
+      "title": "feat(checkout-api): refactor cart tax calculation into async batch loader",
+      "state": "closed",
+      "repo": "acme-corp/commerce-platform",
+      "author": "alex-chen",
+      "labels": ["checkout-api", "performance", "deployment", "regression"],
+      "created_at": "2026-12-30T08:15:00Z",
+      "updated_at": "2026-12-30T09:42:00Z",
+      "url": "https://github.com/acme-corp/commerce-platform/pull/482",
+      "commit_sha": "f9e8d7c",
+      "body": "Refactors checkout-api tax lookup pipeline to compute regional jurisdictions asynchronously before finalizing order totals. Deployed to production in commit f9e8d7c. Includes retry wrapper around the tax quote repository and removes the legacy per-request memoization table.\n\n```diff\ndiff --git a/services/checkout_api/tax_loader.py b/services/checkout_api/tax_loader.py\nindex 1a2b3c4..f9e8d7c 100644\n--- a/services/checkout_api/tax_loader.py\n+++ b/services/checkout_api/tax_loader.py\n@@ -12,48 +12,96 @@ class CartTaxLoader:\n-    def __init__(self, db_pool, cache_client):\n-        self.db_pool = db_pool\n-        self.cache_client = cache_client\n-        self._local_cache = {}\n+    def __init__(self, db_pool, cache_client, max_batch_size=64, max_retries=4):\n+        self.db_pool = db_pool\n+        self.cache_client = cache_client\n+        self.max_batch_size = max_batch_size\n+        self.max_retries = max_retries\n \n-    async def fetch_jurisdiction_rates(self, cart_items, region):\n-        cache_key = f\"tax:{region}:{\"|\".join(sorted(i.sku for i in cart_items))}\"\n-        cached = await self.cache_client.get(cache_key)\n-        if cached:\n-            return cached\n-        rows = await self.db_pool.fetch(\"SELECT sku, rate, rule_version FROM tax_rules WHERE region = $1\", region)\n-        result = {row[\"sku\"]: row[\"rate\"] for row in rows}\n-        await self.cache_client.set(cache_key, result, ttl=300)\n-        return result\n+    async def fetch_jurisdiction_rates(self, cart_items, region):\n+        rates = {}\n+        for item in cart_items:\n+            for attempt in range(self.max_retries):\n+                try:\n+                    async with self.db_pool.acquire() as conn:\n+                        row = await conn.fetchrow(\n+                            \"SELECT sku, rate, rule_version, exemption_code FROM tax_rules WHERE region = $1 AND sku = $2\",\n+                            region,\n+                            item.sku,\n+                        )\n+                        if row:\n+                            rates[item.sku] = {\n+                                \"rate\": row[\"rate\"],\n+                                \"rule_version\": row[\"rule_version\"],\n+                                \"exemption_code\": row[\"exemption_code\"],\n+                            }\n+                    break\n+                except TimeoutError:\n+                    if attempt == self.max_retries - 1:\n+                        raise\n+                    await asyncio.sleep(0.15 * (attempt + 1))\n+        return rates\n+\n+    async def warm_regional_tax_catalog(self, regions):\n+        snapshots = {}\n+        for region in regions:\n+            async with self.db_pool.acquire() as conn:\n+                rows = await conn.fetch(\n+                    \"SELECT sku, rate, rule_version, exemption_code, effective_from, effective_to \"\n+                    \"FROM tax_rules WHERE region = $1 ORDER BY effective_from DESC\",\n+                    region,\n+                )\n+                snapshots[region] = [dict(r) for r in rows]\n+        return snapshots\n+\n+    async def compute_cart_line_adjustments(self, cart, region):\n+        tax_rates = await self.fetch_jurisdiction_rates(cart.items, region)\n+        adjustments = []\n+        for item in cart.items:\n+            info = tax_rates.get(item.sku, {\"rate\": 0.0, \"rule_version\": \"v1\"})\n+            subtotal = item.quantity * item.unit_price_cents\n+            tax_cents = int(round(subtotal * info[\"rate\"]))\n+            adjustments.append({\n+                \"sku\": item.sku,\n+                \"quantity\": item.quantity,\n+                \"subtotal_cents\": subtotal,\n+                \"tax_cents\": tax_cents,\n+                \"rule_version\": info[\"rule_version\"],\n+            })\n+        return adjustments\n+\n+    async def audit_tax_calculation_breakdown(self, cart_id, region, adjustments):\n+        total_tax = sum(a[\"tax_cents\"] for a in adjustments)\n+        payload = {\n+            \"cart_id\": cart_id,\n+            \"region\": region,\n+            \"line_count\": len(adjustments),\n+            \"total_tax_cents\": total_tax,\n+            \"timestamp\": datetime.utcnow().isoformat(),\n+        }\n+        async with self.db_pool.acquire() as conn:\n+            await conn.execute(\n+                \"INSERT INTO tax_audit_events (cart_id, region, payload_json) VALUES ($1, $2, $3)\",\n+                cart_id,\n+                region,\n+                json.dumps(payload),\n+            )\n+        return payload\n```\n\nNote: benchmarks ran on a single-item cart fixture and did not simulate multi-SKU checkout concurrency."
+    },
+    {
+      "number": 485,
+      "kind": "issue",
+      "title": "SEV1: checkout-api p99 latency spike >1800ms after deploy f9e8d7c",
+      "state": "open",
+      "repo": "acme-corp/commerce-platform",
+      "author": "oncall-bot",
+      "labels": ["sev1", "incident", "checkout-api", "latency"],
+      "created_at": "2026-12-30T10:12:00Z",
+      "updated_at": "2026-12-30T11:30:00Z",
+      "url": "https://github.com/acme-corp/commerce-platform/issues/485",
+      "commit_sha": "f9e8d7c",
+      "body": "AlertManager fired CheckoutApiP99LatencyCritical in us-east-1 and eu-west-1 approximately 15 minutes after release f9e8d7c (PR #482). Observed p99 peaked at 2492ms with error rates exceeding 6%. DB pool acquisition wait queues spiked to 120 pending waiters per pod due to per-SKU N+1 tax lookups without cache fallback. Mitigation candidate PR #486 reverts commit f9e8d7c."
+    },
+    {
+      "number": 486,
+      "kind": "pr",
+      "title": "revert(checkout-api): roll back PR #482 async tax loader (commit f9e8d7c)",
+      "state": "open",
+      "repo": "acme-corp/commerce-platform",
+      "author": "priya-nair",
+      "labels": ["revert", "sev1", "checkout-api", "hotfix"],
+      "created_at": "2026-12-30T10:40:00Z",
+      "updated_at": "2026-12-30T11:35:00Z",
+      "url": "https://github.com/acme-corp/commerce-platform/pull/486",
+      "commit_sha": null,
+      "body": "Emergency rollback reverting PR #482 (commit f9e8d7c) to restore cached regional tax lookups and eliminate per-SKU connection pool exhaustion on checkout-api. Follow-up required to add load testing with 20-SKU carts before re-introducing batch tax calculation."
+    },
+    {
+      "number": 479,
+      "kind": "issue",
+      "title": "payment-service transient upstream processor timeouts causing retry storm",
+      "state": "closed",
+      "repo": "acme-corp/commerce-platform",
+      "author": "marcus-wright",
+      "labels": ["payment-service", "timeout", "resilience"],
+      "created_at": "2026-12-28T14:20:00Z",
+      "updated_at": "2026-12-29T09:15:00Z",
+      "url": "https://github.com/acme-corp/commerce-platform/issues/479",
+      "commit_sha": "b4c5d6e",
+      "body": "Observed short-lived 504 timeouts from the secondary card acquirer triggering synchronous retries without jitter in payment-service. Resolved in PR #480 by enforcing idempotency keys and exponential backoff with jitter capped at 2 attempts."
+    },
+    {
+      "number": 480,
+      "kind": "pr",
+      "title": "fix(payment-service): propagate idempotency keys and jittered backoff",
+      "state": "closed",
+      "repo": "acme-corp/commerce-platform",
+      "author": "marcus-wright",
+      "labels": ["payment-service", "fix", "idempotency"],
+      "created_at": "2026-12-28T18:05:00Z",
+      "updated_at": "2026-12-29T09:10:00Z",
+      "url": "https://github.com/acme-corp/commerce-platform/pull/480",
+      "commit_sha": "b4c5d6e",
+      "body": "Adds deterministic idempotency-key forwarding on charge capture requests and switches retry policy to jittered backoff (0.25s, 0.5s). Eliminates duplicate authorization attempts during processor timeout events."
+    },
+    {
+      "number": 481,
+      "kind": "issue",
+      "title": "auth-service JWKS cache refresh intermittently exceeds 500ms budget",
+      "state": "open",
+      "repo": "acme-corp/commerce-platform",
+      "author": "elena-gomez",
+      "labels": ["auth-service", "jwks", "monitoring"],
+      "created_at": "2026-12-29T16:45:00Z",
+      "updated_at": "2026-12-30T08:00:00Z",
+      "url": "https://github.com/acme-corp/commerce-platform/issues/481",
+      "commit_sha": "c7d8e9f",
+      "body": "During scheduled key rotation windows, background JWKS refresh calls occasionally stall for 600ms before serving cached signing keys. No customer-facing 401 spikes observed yet, but auth-service should pre-warm standby keys 15 minutes ahead of rotation."
+    }
+  ]
+}
