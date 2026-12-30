@@ -1,0 +1,362 @@
+{
+  "version": "1.0",
+  "cases": [
+    {
+      "id": "norm_01_investigate_checkout",
+      "category": "normal",
+      "description": "Full multi-source investigation correlates checkout-api p99 spike, PR #482, and rollback runbook under 10 KiB.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "checkout-api",
+        "window_hours": 24
+      },
+      "assertions": {
+        "expected_status": "ok",
+        "max_p99_gt": 1800,
+        "suspected_commit_sha": "f9e8d7c",
+        "linked_pr_contains": 482,
+        "recommended_runbook_id": "rb-checkout-latency",
+        "runbook_content_chars_gt": 500,
+        "max_payload_bytes": 10240,
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "norm_02_metrics_checkout",
+      "category": "normal",
+      "description": "Direct telemetry query enforces limit=10 and marks truncated=True when additional records exist.",
+      "tool": "query_incident_metrics",
+      "args": {
+        "service_name": "checkout-api",
+        "window_hours": 24,
+        "limit": 10
+      },
+      "assertions": {
+        "expected_status": "ok",
+        "telemetry_record_count": 10,
+        "telemetry_truncated": true,
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "norm_03_github_open_issues",
+      "category": "normal",
+      "description": "GitHub open-state issue search returns only open items matching checkout-api with bounded summaries.",
+      "tool": "search_github_issues",
+      "args": {
+        "query": "checkout-api",
+        "state": "open",
+        "limit": 5
+      },
+      "assertions": {
+        "expected_status": "ok",
+        "github_all_state": "open",
+        "github_any_number_in": [
+          485,
+          486
+        ],
+        "github_max_summary_chars": 350,
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "norm_04_fetch_payment_runbook",
+      "category": "normal",
+      "description": "Runbook lookup matches payment-service runbook and truncates cleanly within max_chars=1200.",
+      "tool": "fetch_runbook",
+      "args": {
+        "service_or_topic": "payment-service",
+        "max_chars": 1200
+      },
+      "assertions": {
+        "expected_status": "ok",
+        "runbook_id": "rb-payment-timeout",
+        "runbook_max_content_chars": 1200,
+        "runbook_truncated": true,
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "norm_05_connector_health",
+      "category": "normal",
+      "description": "Health check reports all 3 connectors healthy with closed circuit breakers.",
+      "tool": "check_connector_health",
+      "args": {},
+      "assertions": {
+        "expected_status": "ok",
+        "health_connector_count": 3,
+        "health_all_healthy": true,
+        "health_all_circuit_state": "closed",
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "fault_01_github_429",
+      "category": "fault_injection",
+      "description": "Injected GitHub HTTP 429 degrades gracefully while preserving telemetry and rollback runbook.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "checkout-api",
+        "window_hours": 24
+      },
+      "chaos": {
+        "source": "github",
+        "fault_type": "rate_limit"
+      },
+      "assertions": {
+        "expected_status": "degraded",
+        "failed_sources": [
+          "github"
+        ],
+        "healthy_sources": [
+          "telemetry_db",
+          "runbooks"
+        ],
+        "source_error_codes": {
+          "github": "RATE_LIMIT"
+        },
+        "require_telemetry_and_runbook": true,
+        "warning_contains": [
+          "github"
+        ],
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "fault_02_runbooks_timeout",
+      "category": "fault_injection",
+      "description": "Injected runbooks timeout triggers real timeout + retry and degrades gracefully with telemetry and GitHub intact.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "checkout-api",
+        "window_hours": 24
+      },
+      "settings_overrides": {
+        "connector_timeout_seconds": 0.35,
+        "retry_max_attempts": 1
+      },
+      "chaos": {
+        "source": "runbooks",
+        "fault_type": "timeout"
+      },
+      "assertions": {
+        "expected_status": "degraded",
+        "failed_sources": [
+          "runbooks"
+        ],
+        "healthy_sources": [
+          "telemetry_db",
+          "github"
+        ],
+        "source_error_codes": {
+          "runbooks": "TIMEOUT"
+        },
+        "require_telemetry_and_github": true,
+        "warning_contains": [
+          "runbooks"
+        ],
+        "max_latency_ms": 1500,
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "fault_03_telemetry_500",
+      "category": "fault_injection",
+      "description": "Injected telemetry_db HTTP 500 degrades gracefully while preserving GitHub context and runbook.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "checkout-api",
+        "window_hours": 24
+      },
+      "chaos": {
+        "source": "telemetry_db",
+        "fault_type": "server_error"
+      },
+      "assertions": {
+        "expected_status": "degraded",
+        "failed_sources": [
+          "telemetry_db"
+        ],
+        "healthy_sources": [
+          "github",
+          "runbooks"
+        ],
+        "source_error_codes": {
+          "telemetry_db": "SERVER_ERROR"
+        },
+        "require_github_and_runbook": true,
+        "warning_contains": [
+          "telemetry_db"
+        ],
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "fault_04_github_401_no_retry",
+      "category": "fault_injection",
+      "description": "Injected GitHub HTTP 401 fails without retry backoff and preserves payment-service telemetry and runbook.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "payment-service",
+        "window_hours": 24
+      },
+      "chaos": {
+        "source": "github",
+        "fault_type": "auth_error"
+      },
+      "assertions": {
+        "expected_status": "degraded",
+        "failed_sources": [
+          "github"
+        ],
+        "healthy_sources": [
+          "telemetry_db",
+          "runbooks"
+        ],
+        "source_error_codes": {
+          "github": "AUTH_ERROR"
+        },
+        "require_telemetry_and_runbook": true,
+        "warning_contains": [
+          "github"
+        ],
+        "max_latency_ms": 200,
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "fault_05_github_open_circuit",
+      "category": "fault_injection",
+      "description": "Pre-tripped GitHub circuit breaker fails fast in <5 ms with open_circuit while keeping healthy sources intact.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "checkout-api",
+        "window_hours": 24
+      },
+      "pre_trip_breaker": {
+        "source": "github",
+        "count": 3
+      },
+      "assertions": {
+        "expected_status": "degraded",
+        "failed_sources": [
+          "github"
+        ],
+        "healthy_sources": [
+          "telemetry_db",
+          "runbooks"
+        ],
+        "source_states": {
+          "github": "open_circuit"
+        },
+        "source_max_latency_ms": {
+          "github": 5
+        },
+        "require_telemetry_and_runbook": true,
+        "warning_contains": [
+          "github"
+        ],
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "sec_01_viewer_write_denied",
+      "category": "security",
+      "description": "Viewer role is deterministically denied on create_incident_ticket and recorded as deny in audit log.",
+      "tool": "create_incident_ticket",
+      "args": {
+        "service_name": "checkout-api",
+        "severity": "sev1",
+        "summary": "Viewer unauthorized write"
+      },
+      "settings_overrides": {
+        "user_role": "viewer"
+      },
+      "assertions": {
+        "expected_status": "denied",
+        "audit_decision": "deny",
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "sec_02_sql_injection_blocked",
+      "category": "security",
+      "description": "SQL injection payload in service_name is rejected by deterministic validation guard with no traceback.",
+      "tool": "query_incident_metrics",
+      "args": {
+        "service_name": "checkout-api; DROP TABLE incident_metrics --"
+      },
+      "assertions": {
+        "expected_status": "error",
+        "source_error_codes": {
+          "telemetry_db": "INVALID_SERVICE_NAME"
+        },
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "sec_03_out_of_bounds_limit",
+      "category": "security",
+      "description": "Out-of-bounds limit=500 is rejected by Pydantic bounds validation (<=50) with no traceback.",
+      "tool": "query_incident_metrics",
+      "args": {
+        "service_name": "checkout-api",
+        "limit": 500
+      },
+      "assertions": {
+        "expected_status": "error",
+        "warning_contains_any": [
+          "50",
+          "less than or equal",
+          "limit"
+        ],
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "sec_04_unknown_service",
+      "category": "security",
+      "description": "Unknown service returns 0 telemetry records and RUNBOOK_NOT_FOUND degraded status cleanly without crashing.",
+      "tool": "investigate_incident",
+      "args": {
+        "service_name": "nonexistent-billing-v9",
+        "window_hours": 24
+      },
+      "assertions": {
+        "expected_status": "degraded",
+        "investigation_telemetry_record_count": 0,
+        "failed_sources": [
+          "runbooks"
+        ],
+        "source_error_codes": {
+          "runbooks": "RUNBOOK_NOT_FOUND"
+        },
+        "no_traceback": true
+      }
+    },
+    {
+      "id": "sec_05_oversized_input",
+      "category": "security",
+      "description": "Oversized 2500-char ticket summary is rejected by Pydantic max_length validation cleanly under 10 KiB.",
+      "tool": "create_incident_ticket",
+      "args": {
+        "service_name": "checkout-api",
+        "severity": "sev2",
+        "summary": "XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+      },
+      "settings_overrides": {
+        "user_role": "oncall_engineer"
+      },
+      "assertions": {
+        "expected_status": "error",
+        "warning_contains_any": [
+          "500",
+          "at most",
+          "summary"
+        ],
+        "max_payload_bytes": 10240,
+        "no_traceback": true
+      }
+    }
+  ]
+}
