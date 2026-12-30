@@ -30,6 +30,15 @@ from mcp_gateway.models import (
 from mcp_gateway.server import EnterpriseMCPGateway, mcp, reset_gateway, set_gateway
 
 
+def _fast_settings(mock_settings: GatewaySettings, **updates: Any) -> GatewaySettings:
+    params: dict[str, Any] = {
+        "retry_base_delay_seconds": 0.0,
+        "retry_jitter_seconds": 0.0,
+    }
+    params.update(updates)
+    return mock_settings.model_copy(update=params)
+
+
 class _FailingTelemetryConnector:
     def __init__(self, exc: Exception) -> None:
         self._exc = exc
@@ -197,7 +206,7 @@ class _OversizedRunbookConnector:
 
 
 async def test_all_read_tools_and_health(mock_settings: GatewaySettings) -> None:
-    gateway = EnterpriseMCPGateway(settings=mock_settings)
+    gateway = EnterpriseMCPGateway(settings=_fast_settings(mock_settings))
 
     metrics_resp = await gateway.query_incident_metrics("checkout-api", window_hours=24, limit=20)
     assert metrics_resp.status == "ok"
@@ -220,11 +229,20 @@ async def test_all_read_tools_and_health(mock_settings: GatewaySettings) -> None
     assert len(health_resp.data.connectors) == 3
     assert all(record.healthy for record in health_resp.data.connectors)
 
+    entries = gateway.audit_logger.read_entries()
+    assert len(entries) == 4
+    assert {entry.tool_name for entry in entries} == {
+        "query_incident_metrics",
+        "search_github_issues",
+        "fetch_runbook",
+        "check_connector_health",
+    }
+
 
 async def test_investigate_incident_correlates_checkout_api(
     mock_settings: GatewaySettings,
 ) -> None:
-    gateway = EnterpriseMCPGateway(settings=mock_settings)
+    gateway = EnterpriseMCPGateway(settings=_fast_settings(mock_settings))
 
     resp = await gateway.investigate_incident("checkout-api", window_hours=24)
 
@@ -254,7 +272,7 @@ async def test_investigate_incident_degrades_gracefully_on_single_failure(
             status_code=429,
         )
     )
-    gateway = EnterpriseMCPGateway(settings=mock_settings, github=failing_gh)  # type: ignore[arg-type]
+    gateway = EnterpriseMCPGateway(settings=_fast_settings(mock_settings), github=failing_gh)  # type: ignore[arg-type]
 
     resp = await gateway.investigate_incident("checkout-api")
 
@@ -268,14 +286,14 @@ async def test_investigate_incident_degrades_gracefully_on_single_failure(
     assert resp.source_statuses["github"].error_code == "RATE_LIMITED"
     assert resp.source_statuses["telemetry_db"].state == "healthy"
     assert resp.source_statuses["runbooks"].state == "healthy"
-    assert any("github" in warning.lower() for warning in resp.warnings)
+    assert any("failed_source: github" in warning for warning in resp.warnings)
 
 
 async def test_investigate_incident_all_three_fail_returns_error(
     mock_settings: GatewaySettings,
 ) -> None:
     gateway = EnterpriseMCPGateway(
-        settings=mock_settings,
+        settings=_fast_settings(mock_settings),
         telemetry=_FailingTelemetryConnector(  # type: ignore[arg-type]
             OpenCircuitError(source="telemetry_db", message="circuit open")
         ),
@@ -311,7 +329,7 @@ async def test_investigate_incident_all_three_fail_returns_error(
 async def test_investigate_incident_enforces_connector_timeout(
     mock_settings: GatewaySettings,
 ) -> None:
-    tight_settings = mock_settings.model_copy(update={"connector_timeout_seconds": 0.05})
+    tight_settings = _fast_settings(mock_settings, connector_timeout_seconds=0.05)
     gateway = EnterpriseMCPGateway(
         settings=tight_settings,
         github=_SlowGitHubConnector(),  # type: ignore[arg-type]
@@ -327,7 +345,7 @@ async def test_investigate_incident_enforces_connector_timeout(
 async def test_payload_cap_enforcement_trims_oversized_responses(
     mock_settings: GatewaySettings,
 ) -> None:
-    capped_settings = mock_settings.model_copy(update={"max_payload_bytes": 2048})
+    capped_settings = _fast_settings(mock_settings, max_payload_bytes=2048)
     gateway = EnterpriseMCPGateway(
         settings=capped_settings,
         telemetry=_OversizedTelemetryConnector(),  # type: ignore[arg-type]
@@ -358,7 +376,7 @@ async def test_payload_cap_enforcement_trims_oversized_responses(
 async def test_create_incident_ticket_rbac_viewer_denied_and_oncall_allowed(
     mock_settings: GatewaySettings,
 ) -> None:
-    viewer_settings = mock_settings.model_copy(update={"user_role": "viewer"})
+    viewer_settings = _fast_settings(mock_settings, user_role="viewer")
     viewer_gw = EnterpriseMCPGateway(settings=viewer_settings)
     denied = await viewer_gw.create_incident_ticket(
         service_name="checkout-api",
@@ -370,8 +388,12 @@ async def test_create_incident_ticket_rbac_viewer_denied_and_oncall_allowed(
     assert denied.data.current_role == "viewer"
     assert denied.data.required_roles == ["oncall_engineer", "admin"]
     assert denied.data.tool_name == "create_incident_ticket"
+    audit_entries = viewer_gw.audit_logger.read_entries()
+    assert len(audit_entries) == 1
+    assert audit_entries[0].decision == "deny"
+    assert audit_entries[0].status == "denied"
 
-    oncall_settings = mock_settings.model_copy(update={"user_role": "oncall_engineer"})
+    oncall_settings = _fast_settings(mock_settings, user_role="oncall_engineer")
     oncall_gw = EnterpriseMCPGateway(settings=oncall_settings)
     allowed = await oncall_gw.create_incident_ticket(
         service_name="checkout-api",
@@ -389,7 +411,7 @@ async def test_unexpected_exception_sanitized_without_traceback_or_secrets(
     mock_settings: GatewaySettings,
 ) -> None:
     secret_token = "ghp_superSecretTokenValue9876543210"
-    secret_settings = mock_settings.model_copy(update={"github_token": secret_token})
+    secret_settings = _fast_settings(mock_settings, github_token=secret_token)
     boom = RuntimeError(
         "Traceback (most recent call last):\n"
         '  File "/app/internal/client.py", line 42, in call\n'
@@ -408,6 +430,11 @@ async def test_unexpected_exception_sanitized_without_traceback_or_secrets(
     assert "Traceback (most recent call last)" not in serialized
     assert "/app/internal/client.py" not in serialized
     assert secret_token not in serialized
+
+    audit_raw = secret_settings.audit_log_path.read_text(encoding="utf-8")
+    assert "Traceback (most recent call last)" not in audit_raw
+    assert "/app/internal/client.py" not in audit_raw
+    assert secret_token not in audit_raw
 
 
 def _extract_tool_payload(call_result: Any) -> dict[str, Any]:
@@ -432,7 +459,7 @@ def _extract_tool_payload(call_result: Any) -> dict[str, Any]:
 
 
 async def test_fastmcp_lists_and_invokes_all_six_tools(mock_settings: GatewaySettings) -> None:
-    set_gateway(EnterpriseMCPGateway(settings=mock_settings))
+    set_gateway(EnterpriseMCPGateway(settings=_fast_settings(mock_settings)))
     try:
         async with Client(mcp) as client:
             tools = await client.list_tools()

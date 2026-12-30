@@ -41,8 +41,14 @@ class GatewaySettings(BaseSettings):
     gateway_mode: GatewayMode = "mock"
     user_role: UserRole = "oncall_engineer"
     connector_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
+    retry_max_attempts: int = Field(default=2, ge=0, le=5)
+    retry_base_delay_seconds: float = Field(default=0.25, ge=0.0, le=5.0)
+    retry_jitter_seconds: float = Field(default=0.05, ge=0.0, le=1.0)
+    circuit_breaker_failure_threshold: int = Field(default=3, ge=1, le=20)
+    circuit_breaker_cooldown_seconds: float = Field(default=30.0, gt=0.0, le=600.0)
     chaos_fault_source: ChaosFaultSource = "none"
     chaos_fault_type: ChaosFaultType = "none"
+    chaos_slow_query_seconds: float = Field(default=0.35, ge=0.0, le=10.0)
     postgres_dsn: str = ""
     github_token: str = ""
     github_repo: str = "acme-corp/commerce-platform"
